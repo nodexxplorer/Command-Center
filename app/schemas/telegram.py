@@ -17,6 +17,14 @@ class TelegramChat(BaseModel):
     type: str = "private"
 
 
+class TelegramAudio(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    file_id: str
+    duration: int | None = None
+    mime_type: str | None = None
+
+
 class TelegramMessage(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -24,6 +32,8 @@ class TelegramMessage(BaseModel):
     from_user: TelegramUser | None = Field(default=None, alias="from")
     chat: TelegramChat
     text: str | None = None
+    voice: TelegramAudio | None = None
+    audio: TelegramAudio | None = None
     date: int | None = None
 
 

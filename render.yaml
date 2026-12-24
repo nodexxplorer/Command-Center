@@ -1,10 +1,12 @@
-# Render Blueprint for Command Center (Phase 1: Foundation)
-# Docs: https://render.com/docs/blueprint-spec
+# Render Free Tier Blueprint for Command Center
+# Uses Supabase (PostgreSQL + pgvector) for DATABASE_URL and external cron
+# (GitHub Actions / cron-job.org) calling /api/v1/jobs/* so there are no paid worker services.
 
 services:
   - type: web
     name: command-center-api
     runtime: python
+    plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
@@ -15,15 +17,12 @@ services:
         value: Africa/Lagos
       - key: DRY_RUN_MODE
         value: "true"
+      # Supabase Session Pooler URI (port 5432, IPv4-compatible)
       - key: DATABASE_URL
-        fromDatabase:
-          name: command-center-db
-          property: connectionString
+        sync: false
+      # Optional Upstash Redis URL (only needed if using Celery later)
       - key: REDIS_URL
-        fromService:
-          type: redis
-          name: command-center-redis
-          property: connectionString
+        value: redis://localhost:6379/0
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: TELEGRAM_WEBHOOK_SECRET
@@ -34,60 +33,17 @@ services:
         generateValue: true
       - key: GEMINI_API_KEY
         sync: false
-
-  - type: worker
-    name: command-center-worker
-    runtime: python
-    buildCommand: pip install -r requirements.txt
-    startCommand: celery -A app.worker.celery_app:celery_app worker --loglevel=info --concurrency=2
-    envVars:
-      - key: ENVIRONMENT
-        value: production
-      - key: TIMEZONE
-        value: Africa/Lagos
-      - key: DRY_RUN_MODE
-        value: "true"
-      - key: DATABASE_URL
-        fromDatabase:
-          name: command-center-db
-          property: connectionString
-      - key: REDIS_URL
-        fromService:
-          type: redis
-          name: command-center-redis
-          property: connectionString
-      - key: TELEGRAM_BOT_TOKEN
+      - key: GITHUB_TOKEN
         sync: false
-      - key: GEMINI_API_KEY
+      - key: GITHUB_REPOS
         sync: false
-
-  # Strictly ONE Celery Beat scheduler instance.
-  - type: worker
-    name: command-center-beat
-    runtime: python
-    buildCommand: pip install -r requirements.txt
-    startCommand: celery -A app.worker.celery_app:celery_app beat --loglevel=info
-    envVars:
-      - key: ENVIRONMENT
-        value: production
-      - key: TIMEZONE
-        value: Africa/Lagos
-      - key: DATABASE_URL
-        fromDatabase:
-          name: command-center-db
-          property: connectionString
-      - key: REDIS_URL
-        fromService:
-          type: redis
-          name: command-center-redis
-          property: connectionString
-
-  - type: redis
-    name: command-center-redis
-    ipAllowList: []
-    maxmemoryPolicy: noeviction
-
-databases:
-  - name: command-center-db
-    databaseName: command_center
-    postgresMajorVersion: "16"
+      - key: GITHUB_WEBHOOK_SECRET
+        generateValue: true
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: GOOGLE_TOKEN_ENCRYPTION_KEY
+        sync: false

@@ -1,0 +1,51 @@
+name: Scheduled Jobs (Free Tier Cron)
+
+# Calls Command Center's token-protected /api/v1/jobs/* endpoints so Render
+# can run on a single Free Web Service with Supabase Postgres.
+#
+# Required GitHub repository secrets:
+#   API_BASE_URL       e.g. https://command-center-api.onrender.com (no trailing slash)
+#   INTERNAL_API_TOKEN same value as INTERNAL_API_TOKEN on Render
+
+on:
+  schedule:
+    # 07:00 Africa/Lagos (UTC+1) = 06:00 UTC daily
+    - cron: "0 6 * * *"
+    # 02:00 Africa/Lagos (UTC+1) = 01:00 UTC daily
+    - cron: "0 1 * * *"
+    # 18:00 Africa/Lagos (UTC+1) = 17:00 UTC Sundays
+    - cron: "0 17 * * 0"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Job to trigger manually"
+        required: true
+        type: choice
+        options:
+          - briefing
+          - github-sync
+          - weekly-report
+          - reminders
+
+jobs:
+  run-job:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine job endpoint
+        id: select
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "endpoint=${{ inputs.job }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 6 * * *" ]; then
+            echo "endpoint=briefing" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 1 * * *" ]; then
+            echo "endpoint=github-sync" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 17 * * 0" ]; then
+            echo "endpoint=weekly-report" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Call job endpoint
+        run: |
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${{ secrets.INTERNAL_API_TOKEN }}" \
+            "${{ secrets.API_BASE_URL }}/api/v1/jobs/${{ steps.select.outputs.endpoint }}"

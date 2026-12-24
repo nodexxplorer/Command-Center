@@ -9,8 +9,13 @@ from app.config import get_settings
 from app.db.session import get_db
 from app.schemas.telegram import TelegramUpdate
 from app.services.action_logger import log_action
+from app.services.approval_service import resolve_approval
 from app.services.briefing import run_daily_briefing
-from app.services.gemini_client import GeminiError, extract_quick_capture
+from app.services.gemini_client import (
+    GeminiError,
+    extract_quick_capture,
+    transcribe_and_extract_voice_note,
+)
 from app.services.kill_switch import get_or_create_system_state, set_kill_switch
 from app.services.permissions import PermissionDecision, evaluate_action
 from app.services.project_insights import (
@@ -19,6 +24,7 @@ from app.services.project_insights import (
     format_projects_summary,
 )
 from app.services.project_sync import sync_configured_repositories
+from app.services.reminder_service import apply_reminder_action, format_local_time
 from app.services.task_service import (
     complete_task,
     create_task,
@@ -27,7 +33,11 @@ from app.services.task_service import (
     list_open_tasks,
     undo_task,
 )
-from app.services.telegram_client import answer_callback_query, send_telegram_message
+from app.services.telegram_client import (
+    answer_callback_query,
+    download_telegram_file,
+    send_telegram_message,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks", tags=["telegram"])
@@ -125,6 +135,44 @@ async def telegram_webhook(
             )
             await answer_callback_query(cb.id, f"Removed #{task_id}." if removed else "Already removed.")
             return {"status": "ok", "command": "undo"}
+
+        if data.startswith(("approve:", "reject:")):
+            decision, raw_id = data.split(":", 1)
+            if not raw_id.isdigit():
+                await answer_callback_query(cb.id, "Invalid approval ID.")
+                return {"status": "ignored", "reason": "invalid_callback"}
+            status_code, req = resolve_approval(
+                db,
+                approval_id=int(raw_id),
+                decision=decision,
+                resolved_by=f"telegram:{cb.from_user.id}",
+            )
+            messages = {
+                "approved": f"Approved #{raw_id}.",
+                "rejected": f"Rejected #{raw_id}.",
+                "expired": f"Approval #{raw_id} expired; nothing ran.",
+                "already_resolved": f"Approval #{raw_id} was already handled.",
+                "not_found": f"Approval #{raw_id} not found.",
+            }
+            await answer_callback_query(cb.id, messages.get(status_code, status_code))
+            return {"status": "ok", "command": f"approval_{status_code}"}
+
+        if data.startswith(("rem_done:", "rem_snooze1h:", "rem_tomorrow:")):
+            prefix, raw_id = data.split(":", 1)
+            if not raw_id.isdigit():
+                await answer_callback_query(cb.id, "Invalid reminder ID.")
+                return {"status": "ignored", "reason": "invalid_callback"}
+            action = prefix.replace("rem_", "")
+            rem = apply_reminder_action(db, reminder_id=int(raw_id), action=action)
+            if rem is None:
+                await answer_callback_query(cb.id, "Reminder not found.")
+                return {"status": "ignored", "reason": "not_found"}
+            if action == "done":
+                note = "Done." if rem.status == "done" else f"Next: {format_local_time(rem.due_at)}"
+            else:
+                note = f"Snoozed until {format_local_time(rem.due_at)}"
+            await answer_callback_query(cb.id, note)
+            return {"status": "ok", "command": prefix}
 
         await answer_callback_query(cb.id, "Unknown action.")
         return {"status": "ignored", "reason": "unknown_callback"}
@@ -266,6 +314,37 @@ async def telegram_webhook(
         elif result["status"] == "paused":
             await send_telegram_message(chat_id, "Kill switch is enabled; briefing paused.")
         return {"status": "ok", "command": "/briefing"}
+
+    # --- Phase 4 voice notes (understand & reply before changing anything) ---
+    media = message.voice or message.audio
+    if media is not None and not text:
+        audio_bytes = await download_telegram_file(media.file_id)
+        if not audio_bytes:
+            await send_telegram_message(chat_id, "Couldn't download that voice note.")
+            return {"status": "ok", "command": "voice_download_failed"}
+        try:
+            understood = await transcribe_and_extract_voice_note(
+                db,
+                audio_bytes=audio_bytes,
+                mime_type=media.mime_type or "audio/ogg",
+            )
+        except (GeminiError, Exception) as exc:
+            logger.warning("Voice note extraction failed: %s", exc)
+            await send_telegram_message(chat_id, "Couldn't process that voice note right now.")
+            return {"status": "ok", "command": "voice_failed"}
+
+        if understood.clarifying_question:
+            await send_telegram_message(chat_id, understood.clarifying_question)
+            return {"status": "ok", "command": "voice_clarify"}
+
+        due_note = f"\nDue: {understood.due_iso}" if understood.due_iso else ""
+        await send_telegram_message(
+            chat_id,
+            f"Heard [{understood.kind}]: {understood.title}\n"
+            f"Priority: {understood.priority}{due_note}\n"
+            "Reply in text to confirm before anything is changed.",
+        )
+        return {"status": "ok", "command": "voice_understood"}
 
     # --- Phase 2 quick capture (structured output via Gemini) ---
     if not text:

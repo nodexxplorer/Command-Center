@@ -39,5 +39,9 @@ celery_app.conf.update(
             "task": "app.worker.tasks.send_weekly_report",
             "schedule": crontab(day_of_week=0, hour=18, minute=0),
         },
+        "check-due-reminders-every-minute": {
+            "task": "app.worker.tasks.dispatch_due_reminders",
+            "schedule": crontab(minute="*"),
+        },
     },
 )

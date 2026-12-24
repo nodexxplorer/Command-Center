@@ -8,6 +8,11 @@ from app.services.briefing import run_daily_briefing
 from app.services.kill_switch import is_kill_switch_enabled, record_worker_heartbeat
 from app.services.project_insights import build_weekly_report
 from app.services.project_sync import sync_configured_repositories
+from app.services.reminder_service import (
+    collect_due_reminders,
+    format_due_reminders_payload,
+    mark_reminders_sent,
+)
 from app.services.telegram_client import send_telegram_message
 from app.worker.celery_app import celery_app
 
@@ -64,3 +69,22 @@ def send_weekly_report() -> dict:
         if owner_id > 0:
             sent = asyncio.run(send_telegram_message(owner_id, report))
         return {"status": "sent" if sent else "generated", "report_length": len(report)}
+
+
+@celery_app.task(name="app.worker.tasks.dispatch_due_reminders")
+def dispatch_due_reminders() -> dict:
+    """Check due reminders every minute; send one summary if multiple were missed."""
+    with SessionLocal() as db:
+        if is_kill_switch_enabled(db):
+            return {"status": "paused", "count": 0}
+        due = collect_due_reminders(db)
+        if not due:
+            return {"status": "none", "count": 0}
+        text, reply_markup = format_due_reminders_payload(due)
+        owner_id = get_settings().telegram_owner_id
+        sent = False
+        if owner_id > 0:
+            sent = asyncio.run(send_telegram_message(owner_id, text, reply_markup=reply_markup))
+        if sent:
+            mark_reminders_sent(db, due)
+        return {"status": "sent" if sent else "unsent", "count": len(due)}

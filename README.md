@@ -137,6 +137,52 @@ pytest
 4. **Run the first full sync:** Send `/sync` to your bot in Telegram, then check `/projects` to verify progress matches GitHub.
 5. **Test insights:** Send `/weekly` for the done/stuck/next report and `/changelog` for recent merged PRs.
 
+## Phase 4: Personal Secretary (Implemented)
+
+- **Database tables (`0004_phase4_personal_secretary`):**
+  - `approval_requests` (action, exact inputs, status, expiry — single-use owner approval)
+  - `reminders` (one-off and recurring reminders stored in UTC, shown in `Africa/Lagos`)
+  - `calendar_events` (stores `google_event_id` with unique `idempotency_key` so retries never duplicate events)
+- **Calendar writes (`app/services/calendar_write.py`):** clash detection with **2 free slot suggestions**, dry-run logging that leaves the calendar unchanged, and mandatory approval for any event inviting guests (`calendar.event.invite`)
+- **Reminders (`app/services/reminder_service.py`):** checked every minute by Celery Beat (`check-due-reminders-every-minute`), inline **Done**, **Snooze 1 hour**, and **Tomorrow** buttons, and a **single summary** of missed reminders after downtime instead of a flood
+- **Approvals (`app/services/approval_service.py`):** Telegram **Approve** / **Reject** buttons (`approve:<id>`, `reject:<id>`) locked to `TELEGRAM_OWNER_ID`, executed at most once, expired requests do nothing
+- **Voice notes:** Telegram `voice`/`audio` messages are downloaded and transcribed/structured by Gemini, replying with what was understood **before** anything is changed
+
+### Phase 4 Manual Setup Checklist
+
+1. **Widen Google Calendar scope (when ready for writes):** add `https://www.googleapis.com/auth/calendar.events` to your Google OAuth consent screen and reconnect Calendar.
+2. **Keep `DRY_RUN_MODE=true` for two weeks:** verify every proposed calendar write appears cleanly in `action_logs` without touching your real calendar before flipping it off.
+3. **Run strictly ONE Celery Beat scheduler:** two Beat instances will fire every reminder twice.
+4. **Test reminders & approvals:** confirm reminders survive a worker restart, pressing **Approve** twice executes only once, and an expired approval does nothing.
+
+## Free-Tier Deployment (Supabase + Render Free + External Cron)
+
+If you want to run Command Center at **\$0/month**, [render.yaml](render.yaml) is configured for **one Render Free Web Service** backed by **Supabase** (PostgreSQL + `pgvector`) and **external cron** instead of paid Celery worker services.
+
+1. **Create Supabase database:**
+   - Create a new project on Supabase.
+   - Under **Connect → Session pooler** (port **`5432`**), copy the IPv4-compatible PostgreSQL URI.
+   - Use it as `DATABASE_URL` (the app auto-converts `postgresql://` → `postgresql+psycopg://`).
+2. **Deploy to Render Free:**
+   - Push your repo to GitHub.
+   - In Render, click **New → Blueprint** and select `Command-Center` (uses `plan: free` web service `command-center-api`).
+   - Fill in `DATABASE_URL` (Supabase Session pooler), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_OWNER_ID`, `GEMINI_API_KEY`, `GITHUB_TOKEN`, `GITHUB_REPOS`, and Google OAuth values.
+   - Render runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT` on boot.
+3. **Register Telegram webhook & uptime monitor:**
+   - Run `setWebhook` pointing at `https://<your-render-url>/webhooks/telegram`.
+   - Point UptimeRobot or Better Stack at `https://<your-render-url>/health` (every 10 min keeps the free instance warm).
+4. **Schedule jobs via GitHub Actions or `cron-job.org`:**
+   - In GitHub repo **Settings → Secrets and variables → Actions**, add:
+     - `API_BASE_URL` = `https://<your-render-url>` (no trailing slash)
+     - `INTERNAL_API_TOKEN` = same value as on Render
+   - [.github/workflows/scheduled-jobs.yml](.github/workflows/scheduled-jobs.yml) automatically triggers:
+     - `POST /api/v1/jobs/briefing` at `07:00 Africa/Lagos` (`06:00 UTC`)
+     - `POST /api/v1/jobs/github-sync` at `02:00 Africa/Lagos` (`01:00 UTC`)
+     - `POST /api/v1/jobs/weekly-report` on Sundays at `18:00 Africa/Lagos` (`17:00 UTC`)
+   - For Phase 4 minute-by-minute reminders, point a free **cron-job.org** job at `POST /api/v1/jobs/reminders` with header `Authorization: Bearer <INTERNAL_API_TOKEN>`.
+
+
+
 
 
 

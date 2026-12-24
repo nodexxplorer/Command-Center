@@ -24,6 +24,8 @@ from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402, F401
     ActionLog,
     AgentRun,
+    ApprovalRequest,
+    CalendarEventRecord,
     GitHubWebhookDelivery,
     Integration,
     Milestone,
@@ -31,6 +33,7 @@ from app.models import (  # noqa: E402, F401
     OAuthCredential,
     Project,
     ProjectRepository,
+    Reminder,
     SystemState,
     Task,
 )

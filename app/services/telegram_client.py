@@ -53,3 +53,26 @@ async def answer_callback_query(callback_query_id: str, text: str = "") -> bool:
     except httpx.HTTPError as exc:
         logger.error("Failed to answer Telegram callback query: %s", exc)
         return False
+
+
+async def download_telegram_file(file_id: str) -> bytes | None:
+    """Download a Telegram voice/audio file by file_id."""
+    settings = get_settings()
+    if not settings.telegram_bot_token:
+        return None
+
+    meta_url = f"https://api.telegram.org/bot{settings.telegram_bot_token}/getFile"
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            meta_resp = await client.get(meta_url, params={"file_id": file_id})
+            meta_resp.raise_for_status()
+            file_path = meta_resp.json().get("result", {}).get("file_path")
+            if not file_path:
+                return None
+            file_url = f"https://api.telegram.org/file/bot{settings.telegram_bot_token}/{file_path}"
+            file_resp = await client.get(file_url)
+            file_resp.raise_for_status()
+            return file_resp.content
+    except httpx.HTTPError as exc:
+        logger.error("Failed to download Telegram file: %s", exc)
+        return None

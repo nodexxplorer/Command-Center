@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 from typing import Any
@@ -125,3 +126,53 @@ async def rank_morning_briefing(db: Session, facts: dict[str, Any]) -> BriefingR
     )
     raw = await generate_structured_json(db, module="morning_briefing", prompt=prompt)
     return BriefingRanking.model_validate(raw)
+
+
+async def transcribe_and_extract_voice_note(
+    db: Session,
+    *,
+    audio_bytes: bytes,
+    mime_type: str = "audio/ogg",
+) -> CaptureExtraction:
+    """Send Telegram voice audio to Gemini and extract a structured task/reminder/note."""
+    settings = get_settings()
+    if not settings.gemini_api_key:
+        raise GeminiError("GEMINI_API_KEY is not configured.")
+
+    target_model = settings.gemini_fast_model
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}:generateContent"
+    encoded = base64.b64encode(audio_bytes).decode("ascii")
+    prompt = (
+        "Listen to this voice note and extract a structured item. "
+        "Return JSON with keys: kind ('task'|'reminder'|'note'), title (short string), "
+        "priority ('low'|'medium'|'high'), due_iso (ISO-8601 string or null), "
+        "project (string or null), clarifying_question (one short question if unclear, else null)."
+    )
+    body = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {"inlineData": {"mimeType": mime_type, "data": encoded}},
+                ]
+            }
+        ],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+    }
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(url, params={"key": settings.gemini_api_key}, json=body)
+        resp.raise_for_status()
+        data = resp.json()
+
+    _record_usage(
+        db,
+        module="voice_note",
+        model=target_model,
+        usage_metadata=data.get("usageMetadata", {}),
+    )
+    try:
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        return CaptureExtraction.model_validate(json.loads(text))
+    except (KeyError, IndexError, json.JSONDecodeError) as exc:
+        raise GeminiError("Gemini returned invalid structured JSON for voice note.") from exc
