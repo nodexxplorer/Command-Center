@@ -86,7 +86,11 @@ async def generate_structured_json(
     }
 
     async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.post(url, params={"key": settings.gemini_api_key}, json=body)
+        resp = await client.post(
+            url,
+            headers={"x-goog-api-key": settings.gemini_api_key},
+            json=body,
+        )
         resp.raise_for_status()
         data = resp.json()
 
@@ -161,7 +165,11 @@ async def transcribe_and_extract_voice_note(
     }
 
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.post(url, params={"key": settings.gemini_api_key}, json=body)
+        resp = await client.post(
+            url,
+            headers={"x-goog-api-key": settings.gemini_api_key},
+            json=body,
+        )
         resp.raise_for_status()
         data = resp.json()
 

@@ -5,6 +5,7 @@ SECRET_PATTERNS = [
     re.compile(r"(bot\d+:[A-Za-z0-9_-]{20,})"),
     re.compile(r"(AIza[0-9A-Za-z_-]{20,})"),
     re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,})"),
+    re.compile(r"([?&]key=)[^&\s'\"]+"),
 ]
 
 
@@ -15,7 +16,10 @@ class RedactingFilter(logging.Filter):
         if isinstance(record.msg, str):
             msg = record.msg
             for pattern in SECRET_PATTERNS:
-                msg = pattern.sub("[REDACTED]", msg)
+                if pattern.groups and pattern.pattern.startswith("([?&]key=)"):
+                    msg = pattern.sub(r"\1[REDACTED]", msg)
+                else:
+                    msg = pattern.sub("[REDACTED]", msg)
             record.msg = msg
         return True
 
