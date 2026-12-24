@@ -25,6 +25,13 @@ from app.services.project_insights import (
 )
 from app.services.project_sync import sync_configured_repositories
 from app.services.reminder_service import apply_reminder_action, format_local_time
+from app.services.second_brain import (
+    SecretDetectedError,
+    answer_memory_question,
+    delete_memory,
+    list_memories,
+    save_memory,
+)
 from app.services.task_service import (
     complete_task,
     create_task,
@@ -236,6 +243,10 @@ async def telegram_webhook(
             "/sync — sync configured GitHub repos\n"
             "/weekly — weekly report (done, stuck, next)\n"
             "/changelog — draft changelog from merged PRs\n"
+            "/remember <text> — save note to Second Brain\n"
+            "/ask <question> — search Second Brain with citations\n"
+            "/memories — list recent saved memories\n"
+            "/forget <id> — delete a memory and its chunks\n"
             "/briefing — run today's morning briefing now\n"
             "/status — check system & safety flags\n"
             "/pause [reason] — enable kill switch\n"
@@ -269,6 +280,59 @@ async def telegram_webhook(
                 msg += f", {errs} error(s):\n" + "\n".join(f"• {e}" for e in result["errors"][:5])
             await send_telegram_message(chat_id, msg)
         return {"status": "ok", "command": "/sync"}
+
+    # --- Phase 5 Second Brain commands ---
+    if command == "/remember":
+        body_text = text[len("/remember") :].strip()
+        if not body_text:
+            await send_telegram_message(chat_id, "Usage: /remember <note or decision>")
+            return {"status": "ok", "command": "/remember"}
+        title = body_text.splitlines()[0][:80]
+        try:
+            result = await save_memory(db, title=title, content=body_text, source="telegram")
+        except SecretDetectedError as exc:
+            await send_telegram_message(chat_id, str(exc))
+            return {"status": "ok", "command": "/remember_blocked"}
+        if result["status"] == "duplicate_skipped":
+            await send_telegram_message(chat_id, f"Already saved as memory #{result['memory_id']}.")
+        else:
+            await send_telegram_message(
+                chat_id,
+                f"Saved memory #{result['memory_id']} ({result['chunks']} chunk(s)).",
+            )
+        return {"status": "ok", "command": "/remember"}
+
+    if command == "/ask":
+        question = text[len("/ask") :].strip()
+        if not question:
+            await send_telegram_message(chat_id, "Usage: /ask <question>")
+            return {"status": "ok", "command": "/ask"}
+        answer = await answer_memory_question(db, question=question)
+        await send_telegram_message(chat_id, answer)
+        return {"status": "ok", "command": "/ask"}
+
+    if command == "/memories":
+        items = list_memories(db, limit=15)
+        if not items:
+            await send_telegram_message(chat_id, "No memories saved yet. Use /remember <note>.")
+        else:
+            lines = [f"Saved memories ({len(items)}):"]
+            for m in items:
+                lines.append(f"• #{m.id} [{m.source_type}] {m.title} ({m.created_at.strftime('%Y-%m-%d')})")
+            await send_telegram_message(chat_id, "\n".join(lines))
+        return {"status": "ok", "command": "/memories"}
+
+    if command == "/forget":
+        arg = text[len("/forget") :].strip().lstrip("#")
+        if not arg.isdigit():
+            await send_telegram_message(chat_id, "Usage: /forget <memory_id>")
+            return {"status": "ok", "command": "/forget"}
+        removed = delete_memory(db, int(arg))
+        await send_telegram_message(
+            chat_id,
+            f"Deleted memory #{arg} and all its chunks." if removed else f"Memory #{arg} not found.",
+        )
+        return {"status": "ok", "command": "/forget"}
 
     # --- Phase 2 commands that work WITHOUT Gemini ---
     if command == "/tasks":

@@ -28,6 +28,8 @@ from app.models import (  # noqa: E402, F401
     CalendarEventRecord,
     GitHubWebhookDelivery,
     Integration,
+    Memory,
+    MemoryChunk,
     Milestone,
     ModelUsage,
     OAuthCredential,

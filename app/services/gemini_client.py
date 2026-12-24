@@ -1,7 +1,9 @@
 import base64
+from datetime import datetime
 import json
 import logging
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import BaseModel, Field
@@ -108,12 +110,23 @@ async def generate_structured_json(
         raise GeminiError("Gemini returned invalid structured JSON.") from exc
 
 
+def _current_time_context() -> str:
+    tz_name = get_settings().timezone
+    now_local = datetime.now(ZoneInfo(tz_name))
+    return f"{now_local.strftime('%A, %Y-%m-%d %H:%M')} ({tz_name}, UTC{now_local.strftime('%z')})"
+
+
 async def extract_quick_capture(db: Session, user_text: str) -> CaptureExtraction:
+    now_ctx = _current_time_context()
     prompt = (
         "Extract a structured personal-assistant capture item from the user's message. "
+        f"Current date and time: {now_ctx}. "
+        "Resolve relative dates like 'today', 'tomorrow', or 'next Friday' relative to the current date and time above. "
+        "Always include the timezone offset in due_iso (ISO-8601). "
+        "If no date/time is given or it is ambiguous, set due_iso to null and ask one short clarifying_question instead of guessing. "
         "Return JSON with keys: kind ('task'|'reminder'|'note'), title (short string), "
         "priority ('low'|'medium'|'high'), due_iso (ISO-8601 string or null), "
-        "project (string or null), clarifying_question (one short question if date/project is unclear, else null).\n\n"
+        "project (string or null), clarifying_question (string or null).\n\n"
         f"Message: {user_text}"
     )
     raw = await generate_structured_json(db, module="quick_capture", prompt=prompt)
@@ -146,11 +159,16 @@ async def transcribe_and_extract_voice_note(
     target_model = settings.gemini_fast_model
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}:generateContent"
     encoded = base64.b64encode(audio_bytes).decode("ascii")
+    now_ctx = _current_time_context()
     prompt = (
         "Listen to this voice note and extract a structured item. "
+        f"Current date and time: {now_ctx}. "
+        "Resolve relative dates like 'today', 'tomorrow', or 'next Friday' relative to the current date and time above. "
+        "Always include the timezone offset in due_iso (ISO-8601). "
+        "If date/time is unclear, set due_iso to null and ask one short clarifying_question instead of guessing. "
         "Return JSON with keys: kind ('task'|'reminder'|'note'), title (short string), "
         "priority ('low'|'medium'|'high'), due_iso (ISO-8601 string or null), "
-        "project (string or null), clarifying_question (one short question if unclear, else null)."
+        "project (string or null), clarifying_question (string or null)."
     )
     body = {
         "contents": [

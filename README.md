@@ -181,6 +181,33 @@ If you want to run Command Center at **\$0/month**, [render.yaml](render.yaml) i
      - `POST /api/v1/jobs/weekly-report` on Sundays at `18:00 Africa/Lagos` (`17:00 UTC`)
    - For Phase 4 minute-by-minute reminders, point a free **cron-job.org** job at `POST /api/v1/jobs/reminders` with header `Authorization: Bearer <INTERNAL_API_TOKEN>`.
 
+## Phase 5: Second Brain (Implemented)
+
+- **Database & `pgvector` (`0005_phase5_second_brain`):**
+  - Enables `CREATE EXTENSION IF NOT EXISTS vector` on PostgreSQL/Supabase and adds a native `vector(768)` column on `memory_chunks` (portable `embedding_json` keeps SQLite tests fast).
+  - Adds `memories` (SHA-256 `content_hash` unique constraint to skip exact duplicates, `is_external_content` flag for links/PDFs) and `memory_chunks` (records `embedding_model` and `embedding_dimensions=768`).
+- **Safety & Chunking (`app/services/second_brain.py`):**
+  - Refuses to store passwords, API keys, and tokens (`SecretDetectedError`).
+  - Splits long documents into overlapping chunks preferring markdown headings and paragraph breaks.
+- **Hybrid Search & Upkeep:**
+  - Combines cosine similarity and keyword overlap, passes only the best few chunks to Gemini, cites source and date, and replies **`I don't have that.`** when nothing matches well.
+  - Supports deleting a memory and all of its chunks (`ON DELETE CASCADE`) so a deleted memory never appears again.
+  - Near-duplicate merge suggestions create pending `approval_requests` (`action="memory.merge"`) and wait for owner approval.
+- **Telegram Commands:** `/remember <text>`, `/ask <question>`, `/memories`, `/forget <id>`.
+- **API Endpoints (`INTERNAL_API_TOKEN`):** `GET /api/v1/memories`, `POST /api/v1/memories`, `POST /api/v1/memories/ask`, `DELETE /api/v1/memories/{id}`.
+
+### Phase 5 Manual Setup Checklist
+
+1. Confirm `GEMINI_EMBEDDING_MODEL=text-embedding-004` (or an available embedding model from your key) and `GEMINI_EMBEDDING_DIMENSIONS=768` in Render → **Environment**.
+2. Push so Render runs `alembic upgrade head` (enables `pgvector` on Supabase and creates `memories` + `memory_chunks`).
+3. Test in Telegram:
+   - `/remember I chose Supabase because it includes pgvector on the free tier`
+   - `/ask Why did I choose Supabase?` (should cite source + date)
+   - `/ask What is my favorite color?` (should reply `I don't have that.`)
+   - `/remember api_key=sk-1234567890abcdefghijklmnop` (should refuse to store!)
+   - `/forget <id>` and re-ask (should reply `I don't have that.`)
+
+
 
 
 

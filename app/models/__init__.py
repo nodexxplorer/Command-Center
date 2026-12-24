@@ -2,7 +2,9 @@ from app.models.action_log import ActionLog
 from app.models.agent_run import AgentRun
 from app.models.approval_request import ApprovalRequest
 from app.models.calendar_event_record import CalendarEventRecord
+from app.models.email_message import EmailDraft, EmailMessage
 from app.models.integration import Integration
+from app.models.memory import Memory, MemoryChunk
 from app.models.milestone import Milestone
 from app.models.model_usage import ModelUsage
 from app.models.oauth_credential import OAuthCredential
@@ -18,8 +20,12 @@ __all__ = [
     "AgentRun",
     "ApprovalRequest",
     "CalendarEventRecord",
+    "EmailDraft",
+    "EmailMessage",
     "GitHubWebhookDelivery",
     "Integration",
+    "Memory",
+    "MemoryChunk",
     "Milestone",
     "ModelUsage",
     "OAuthCredential",
