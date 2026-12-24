@@ -56,3 +56,5 @@ pytest
    ```
 5. Point an outside uptime monitor (e.g. UptimeRobot / Better Stack) at `https://<your-render-url>/health` (and optionally `/ready`).
 6. Message `/status` to your bot from your account and verify it answers only you.
+
+
