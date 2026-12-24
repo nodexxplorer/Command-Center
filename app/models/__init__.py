@@ -1,6 +1,7 @@
 from app.models.action_log import ActionLog
 from app.models.agent_run import AgentRun
 from app.models.approval_request import ApprovalRequest
+from app.models.auth_session import AuthSession
 from app.models.calendar_event_record import CalendarEventRecord
 from app.models.email_message import EmailDraft, EmailMessage
 from app.models.integration import Integration
@@ -19,6 +20,7 @@ __all__ = [
     "ActionLog",
     "AgentRun",
     "ApprovalRequest",
+    "AuthSession",
     "CalendarEventRecord",
     "EmailDraft",
     "EmailMessage",

@@ -14,6 +14,7 @@ from app.services.crypto import decrypt_secret, encrypt_secret
 
 GOOGLE_CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 GOOGLE_CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
@@ -31,21 +32,26 @@ class CalendarEvent:
     end: str
 
 
-def build_google_auth_url(state: str | None = None, *, include_write: bool = False) -> tuple[str, str]:
+def build_google_auth_url(
+    state: str | None = None,
+    *,
+    include_write: bool = False,
+    include_gmail: bool = False,
+) -> tuple[str, str]:
     settings = get_settings()
     if not settings.google_client_id:
         raise CalendarFetchError("GOOGLE_CLIENT_ID is not configured.")
     oauth_state = state or secrets.token_urlsafe(32)
-    scope = (
-        f"{GOOGLE_CALENDAR_READONLY_SCOPE} {GOOGLE_CALENDAR_EVENTS_SCOPE}"
-        if include_write
-        else GOOGLE_CALENDAR_READONLY_SCOPE
-    )
+    scopes = [GOOGLE_CALENDAR_READONLY_SCOPE]
+    if include_write:
+        scopes.append(GOOGLE_CALENDAR_EVENTS_SCOPE)
+    if include_gmail:
+        scopes.append(GMAIL_MODIFY_SCOPE)
     params = {
         "client_id": settings.google_client_id,
         "redirect_uri": settings.google_redirect_uri,
         "response_type": "code",
-        "scope": scope,
+        "scope": " ".join(scopes),
         "access_type": "offline",
         "prompt": "consent",
         "state": oauth_state,

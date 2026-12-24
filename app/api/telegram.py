@@ -11,6 +11,7 @@ from app.schemas.telegram import TelegramUpdate
 from app.services.action_logger import log_action
 from app.services.approval_service import resolve_approval
 from app.services.briefing import run_daily_briefing
+from app.services.email_manager import find_unanswered_threads
 from app.services.gemini_client import (
     GeminiError,
     extract_quick_capture,
@@ -247,6 +248,7 @@ async def telegram_webhook(
             "/ask <question> — search Second Brain with citations\n"
             "/memories — list recent saved memories\n"
             "/forget <id> — delete a memory and its chunks\n"
+            "/inbox — unanswered threads & emails needing reply\n"
             "/briefing — run today's morning briefing now\n"
             "/status — check system & safety flags\n"
             "/pause [reason] — enable kill switch\n"
@@ -333,6 +335,31 @@ async def telegram_webhook(
             f"Deleted memory #{arg} and all its chunks." if removed else f"Memory #{arg} not found.",
         )
         return {"status": "ok", "command": "/forget"}
+
+    # --- Phase 6 Email Manager summary command ---
+    if command == "/inbox":
+        from sqlalchemy import select
+        from app.models.email_message import EmailMessage
+
+        needs_reply = list(
+            db.scalars(
+                select(EmailMessage)
+                .where(EmailMessage.category == "needs_reply", EmailMessage.is_replied.is_(False))
+                .order_by(EmailMessage.received_at.desc())
+                .limit(10)
+            ).all()
+        )
+        stale = find_unanswered_threads(db, days=3)
+        if not needs_reply:
+            await send_telegram_message(chat_id, "Inbox clear — no emails waiting for a reply.")
+        else:
+            lines = [f"Needs reply ({len(needs_reply)}):"]
+            for m in needs_reply:
+                lines.append(f"• {m.subject} (from {m.sender}) — {m.summary}")
+            if stale:
+                lines.append(f"\nNo reply for 3+ days: {len(stale)} thread(s).")
+            await send_telegram_message(chat_id, "\n".join(lines))
+        return {"status": "ok", "command": "/inbox"}
 
     # --- Phase 2 commands that work WITHOUT Gemini ---
     if command == "/tasks":

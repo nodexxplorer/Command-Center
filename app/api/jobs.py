@@ -8,6 +8,7 @@ from app.api.system import require_internal_token
 from app.config import get_settings
 from app.db.session import get_db
 from app.services.briefing import run_daily_briefing
+from app.services.email_manager import sync_gmail_messages
 from app.services.kill_switch import is_kill_switch_enabled
 from app.services.project_insights import build_weekly_report
 from app.services.project_sync import sync_configured_repositories
@@ -72,3 +73,11 @@ async def trigger_due_reminders(db: Session = Depends(get_db)) -> dict[str, Any]
     if sent:
         mark_reminders_sent(db, due)
     return {"status": "sent" if sent else "unsent", "count": len(due)}
+
+
+@router.post("/gmail-sync")
+async def trigger_gmail_sync(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Trigger incremental Gmail metadata/summary sync (falls back to 30-day window on 404)."""
+    if is_kill_switch_enabled(db):
+        return {"status": "paused"}
+    return await sync_gmail_messages(db)

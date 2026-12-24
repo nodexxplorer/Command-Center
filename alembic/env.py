@@ -9,6 +9,7 @@ from app.models import (  # noqa: F401 — ensure models are registered
     ActionLog,
     AgentRun,
     ApprovalRequest,
+    AuthSession,
     CalendarEventRecord,
     EmailDraft,
     EmailMessage,

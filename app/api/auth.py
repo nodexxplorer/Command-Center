@@ -9,6 +9,7 @@ from app.api.system import require_internal_token
 from app.db.session import get_db
 from app.services.google_calendar import (
     CalendarFetchError,
+    GMAIL_MODIFY_SCOPE,
     GOOGLE_CALENDAR_EVENTS_SCOPE,
     GOOGLE_CALENDAR_READONLY_SCOPE,
     build_google_auth_url,
@@ -50,22 +51,25 @@ def consume_and_verify_state(provided_state: str | None) -> bool:
 
 
 @router.get("/google/start", dependencies=[Depends(require_internal_token)])
-def google_oauth_start(write: bool = Query(default=False)) -> dict[str, str]:
+def google_oauth_start(
+    write: bool = Query(default=False),
+    gmail: bool = Query(default=False),
+) -> dict[str, str]:
     """Generate a Google OAuth consent URL and store its CSRF state.
 
-    Pass ?write=true to request calendar.events write access (Phase 4).
+    Pass ?write=true for calendar.events (Phase 4) and ?gmail=true for gmail.modify (Phase 6).
     """
     try:
-        auth_url, state = build_google_auth_url(include_write=write)
+        auth_url, state = build_google_auth_url(include_write=write, include_gmail=gmail)
     except CalendarFetchError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     register_oauth_state(state)
-    scope = (
-        f"{GOOGLE_CALENDAR_READONLY_SCOPE} {GOOGLE_CALENDAR_EVENTS_SCOPE}"
-        if write
-        else GOOGLE_CALENDAR_READONLY_SCOPE
-    )
-    return {"auth_url": auth_url, "scope": scope}
+    scopes = [GOOGLE_CALENDAR_READONLY_SCOPE]
+    if write:
+        scopes.append(GOOGLE_CALENDAR_EVENTS_SCOPE)
+    if gmail:
+        scopes.append(GMAIL_MODIFY_SCOPE)
+    return {"auth_url": auth_url, "scope": " ".join(scopes)}
 
 
 @router.get("/google/callback")

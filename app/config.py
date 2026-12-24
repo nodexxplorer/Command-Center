@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     stale_pr_days: int = Field(default=7, ge=1, le=90)
     quiet_project_days: int = Field(default=14, ge=1, le=180)
 
+    # Phase 7: Dashboard single-owner authentication
+    dashboard_password_hash: str = ""  # pbkdf2_sha256$<salt_hex>$<hash_hex>
+    dashboard_totp_secret: str = ""  # Base32 secret for RFC 6238 one-time codes
+    dashboard_session_hours: int = Field(default=24, ge=1, le=720)
+    dashboard_cookie_secure: bool = True
+
     # Phase 2: Google OAuth (read-only Calendar)
     google_client_id: str = ""
     google_client_secret: str = ""

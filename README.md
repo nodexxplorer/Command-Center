@@ -207,6 +207,66 @@ If you want to run Command Center at **\$0/month**, [render.yaml](render.yaml) i
    - `/remember api_key=sk-1234567890abcdefghijklmnop` (should refuse to store!)
    - `/forget <id>` and re-ask (should reply `I don't have that.`)
 
+## Phase 6: Email Manager (Implemented)
+
+- **Database tables (`0006_phase6_email_manager`):**
+  - `email_messages`: stores **summaries and metadata only** (never raw email bodies or attachments), deduplicated on unique `gmail_message_id`.
+  - `email_drafts`: binds approval to an exact SHA-256 hash of `(recipient, subject, body)`. Editing a draft after approval invalidates `approved_hash` and forces re-approval.
+- **Safety (`app/services/email_manager.py`):**
+  - Rule-based filter skips newsletters and automated mail (`List-Unsubscribe`, `noreply@`, `Auto-Submitted`) **before** calling Gemini.
+  - HTML comments and hidden blocks (`display:none`, `visibility:hidden`) are stripped before triage.
+  - Reader model has **no tools** and returns structured fields only.
+  - Any action proposed from email content goes through `evaluate_action(..., triggered_by_untrusted_content=True)`.
+  - `gmail.delete` remains permanently blocked in `app/services/permissions.py`.
+  - Never logs email bodies.
+- **Gmail sync & commands:**
+  - `GET /auth/google/start?write=true&gmail=true` requests `gmail.modify` scope.
+  - `POST /api/v1/jobs/gmail-sync` syncs incrementally via `historyId` (falls back to 30-day sync on HTTP 404).
+  - `/inbox` in Telegram lists emails needing reply and threads unanswered for 3+ days.
+
+### Phase 6 Manual Setup Checklist
+
+1. Enable **Gmail API** in Google Cloud Console and add `https://www.googleapis.com/auth/gmail.modify` to your OAuth consent screen (*restricted scope — expect Google's unverified-app warning for personal use*).
+2. Keep Gemini billing on before the first sync.
+3. Reconnect Google with Gmail access:
+   ```bash
+   curl -H "Authorization: Bearer <INTERNAL_API_TOKEN>" "https://<your-render-url>/auth/google/start?write=true&gmail=true"
+   ```
+4. Add a cron job every 10 minutes calling `POST https://<your-render-url>/api/v1/jobs/gmail-sync` with `Authorization: Bearer <INTERNAL_API_TOKEN>`.
+5. Test `/inbox` in Telegram.
+
+## Phase 7: Dashboard (Implemented)
+
+- **Backend Auth (`0007_phase7_dashboard_auth`, `app/services/dashboard_auth.py`, `app/api/dashboard.py`):**
+  - `auth_sessions` table with `HttpOnly`, `Secure`, `SameSite=Lax` session cookies.
+  - Single-owner login requiring **strong password** (PBKDF2-SHA256) + **6-digit TOTP one-time code** (RFC 6238).
+  - Rate limiting on repeated failed logins (`429`) and CSRF token check (`X-CSRF-Token`) on all state-changing requests.
+  - Approving on the dashboard uses the exact same `resolve_approval` backend function as Telegram, immediately disabling the Telegram button.
+  - Kill switch and dry-run toggles live under **Settings** and enforce immediately in the backend.
+- **Next.js Frontend (`dashboard/`):**
+  - TypeScript, **plain CSS** with shared `:root` color and spacing variables (`src/app/globals.css`), mobile responsive.
+  - Pages: **Overview** (`/`), **Projects** (`/projects`), **Secretary** (`/secretary`), **Second Brain** (`/brain`), **Email** (`/email` — strictly plain text, never HTML), **Activity & Approvals** (`/activity`), **Settings** (`/settings` — includes Gemini usage & estimated cost by module), and **Login** (`/login`).
+  - Zero secrets in `NEXT_PUBLIC_*` (only `NEXT_PUBLIC_API_BASE_URL`).
+
+### Phase 7 Manual Setup Checklist
+
+1. Generate your dashboard password hash and TOTP secret:
+   ```bash
+   .venv/bin/python -c "from app.services.dashboard_auth import hash_password; print(hash_password('your-strong-password'))"
+   .venv/bin/python -c "import base64, secrets; print(base64.b32encode(secrets.token_bytes(20)).decode().rstrip('='))"
+   ```
+   Set `DASHBOARD_PASSWORD_HASH`, `DASHBOARD_TOTP_SECRET`, and `CORS_ALLOWED_ORIGINS=https://<your-dashboard-url>` in Render → **Environment**.
+2. Add the Base32 `DASHBOARD_TOTP_SECRET` to your authenticator app (Google Authenticator / 1Password / Authy).
+3. Run the dashboard locally:
+   ```bash
+   cd dashboard
+   cp .env.local.example .env.local
+   npm install && npm run dev
+   ```
+4. Deploy `dashboard/` as a Web/Static Next.js app on Render or Vercel, setting only `NEXT_PUBLIC_API_BASE_URL=https://<your-render-api-url>`.
+
+
+
 
 
 
