@@ -1,0 +1,292 @@
+from datetime import datetime
+import hmac
+import logging
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db.session import get_db
+from app.schemas.telegram import TelegramUpdate
+from app.services.action_logger import log_action
+from app.services.briefing import run_daily_briefing
+from app.services.gemini_client import GeminiError, extract_quick_capture
+from app.services.kill_switch import get_or_create_system_state, set_kill_switch
+from app.services.permissions import PermissionDecision, evaluate_action
+from app.services.task_service import (
+    complete_task,
+    create_task,
+    format_tasks_list,
+    list_due_and_overdue_tasks,
+    list_open_tasks,
+    undo_task,
+)
+from app.services.telegram_client import answer_callback_query, send_telegram_message
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/webhooks", tags=["telegram"])
+
+
+def _verify_webhook_secret(provided: str | None, expected: str) -> bool:
+    if not expected or not provided:
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
+def _format_status_message(kill_switch_enabled: bool, dry_run_mode: bool, pause_reason: str) -> str:
+    mode = "PAUSED (kill switch ON)" if kill_switch_enabled else "ACTIVE"
+    dry_run = "ON (proposals only)" if dry_run_mode else "OFF"
+    lines = [
+        f"Command Center status: {mode}",
+        f"Dry-run mode: {dry_run}",
+    ]
+    if kill_switch_enabled and pause_reason:
+        lines.append(f"Pause reason: {pause_reason}")
+    lines.append("Phase 2 (Briefing & Capture) is online.")
+    return "\n".join(lines)
+
+
+def _parse_iso_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _is_owner(sender_id: int, configured_owner_id: int) -> bool:
+    return configured_owner_id > 0 and sender_id == configured_owner_id
+
+
+@router.post("/telegram")
+async def telegram_webhook(
+    request: Request,
+    db: Session = Depends(get_db),
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+) -> dict[str, str]:
+    """Receive updates from Telegram with secret header + strict owner ID checks."""
+    settings = get_settings()
+
+    if not _verify_webhook_secret(
+        x_telegram_bot_api_secret_token,
+        settings.telegram_webhook_secret,
+    ):
+        logger.warning("Rejected Telegram webhook with invalid or missing secret token.")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid Telegram webhook secret.",
+        )
+
+    raw_payload = await request.json()
+    update = TelegramUpdate.model_validate(raw_payload)
+
+    # --- Inline button callbacks (e.g. Undo on quick capture) ---
+    if update.callback_query is not None:
+        cb = update.callback_query
+        if cb.from_user is None or not _is_owner(cb.from_user.id, settings.telegram_owner_id):
+            sender_id = cb.from_user.id if cb.from_user else 0
+            log_action(
+                db,
+                action="telegram.callback.unauthorized",
+                actor=f"telegram:{sender_id}",
+                source="telegram",
+                decision="deny",
+                status="blocked",
+                reason="Callback sender ID does not match configured owner ID.",
+                payload={"update_id": update.update_id, "sender_id": sender_id},
+            )
+            return {"status": "ignored", "reason": "unauthorized_sender"}
+
+        data = cb.data or ""
+        if data.startswith("undo:"):
+            try:
+                task_id = int(data.split(":", 1)[1])
+            except ValueError:
+                await answer_callback_query(cb.id, "Invalid undo action.")
+                return {"status": "ignored", "reason": "invalid_callback"}
+
+            removed = undo_task(db, task_id)
+            log_action(
+                db,
+                action="task.undo",
+                actor=f"telegram:{cb.from_user.id}",
+                source="telegram",
+                decision="allow",
+                status="executed" if removed else "dropped",
+                reason="Owner pressed Undo." if removed else "Task already removed.",
+                payload={"task_id": task_id},
+            )
+            await answer_callback_query(cb.id, f"Removed #{task_id}." if removed else "Already removed.")
+            return {"status": "ok", "command": "undo"}
+
+        await answer_callback_query(cb.id, "Unknown action.")
+        return {"status": "ignored", "reason": "unknown_callback"}
+
+    message = update.message or update.edited_message
+    if message is None or message.from_user is None:
+        return {"status": "ignored", "reason": "no_message"}
+
+    sender_id = message.from_user.id
+    if not _is_owner(sender_id, settings.telegram_owner_id):
+        logger.warning("Ignored Telegram message from unauthorized user_id=%s", sender_id)
+        log_action(
+            db,
+            action="telegram.webhook.unauthorized",
+            actor=f"telegram:{sender_id}",
+            source="telegram",
+            decision="deny",
+            status="blocked",
+            reason="Sender ID does not match configured owner ID.",
+            payload={"update_id": update.update_id, "sender_id": sender_id},
+        )
+        return {"status": "ignored", "reason": "unauthorized_sender"}
+
+    text = (message.text or "").strip()
+    chat_id = message.chat.id
+    command = text.split()[0].lower() if text.startswith("/") else ""
+
+    # --- Phase 1 control commands ---
+    if command in ("/start", "/status"):
+        state = get_or_create_system_state(db)
+        reply = _format_status_message(
+            state.kill_switch_enabled,
+            state.dry_run_mode,
+            state.pause_reason,
+        )
+        await send_telegram_message(chat_id, reply)
+        return {"status": "ok", "command": command}
+
+    if command == "/pause":
+        reason = text[len("/pause") :].strip() or "Paused by owner via Telegram"
+        set_kill_switch(db, enabled=True, actor=f"telegram:{sender_id}", reason=reason)
+        await send_telegram_message(
+            chat_id,
+            f"Kill switch enabled. Scheduled and queued actions are paused.\nReason: {reason}",
+        )
+        return {"status": "ok", "command": "/pause"}
+
+    if command == "/resume":
+        set_kill_switch(db, enabled=False, actor=f"telegram:{sender_id}")
+        await send_telegram_message(chat_id, "Kill switch disabled. Command Center is active.")
+        return {"status": "ok", "command": "/resume"}
+
+    if command == "/help":
+        await send_telegram_message(
+            chat_id,
+            "Commands:\n"
+            "/today — overdue & due today (no Gemini)\n"
+            "/tasks — list open tasks (no Gemini)\n"
+            "/done <id> — mark task done (no Gemini)\n"
+            "/briefing — run today's morning briefing now\n"
+            "/status — check system & safety flags\n"
+            "/pause [reason] — enable kill switch\n"
+            "/resume — disable kill switch\n\n"
+            "Or send any plain message for quick capture.",
+        )
+        return {"status": "ok", "command": "/help"}
+
+    # --- Phase 2 commands that work WITHOUT Gemini ---
+    if command == "/tasks":
+        tasks = list_open_tasks(db)
+        await send_telegram_message(chat_id, format_tasks_list(tasks, heading="Open tasks"))
+        return {"status": "ok", "command": "/tasks"}
+
+    if command == "/today":
+        overdue, due_today = list_due_and_overdue_tasks(db)
+        parts = [
+            format_tasks_list(overdue, heading="Overdue"),
+            format_tasks_list(due_today, heading="Due today"),
+        ]
+        await send_telegram_message(chat_id, "\n\n".join(parts))
+        return {"status": "ok", "command": "/today"}
+
+    if command == "/done":
+        arg = text[len("/done") :].strip().lstrip("#")
+        if not arg.isdigit():
+            await send_telegram_message(chat_id, "Usage: /done <task_id>")
+            return {"status": "ok", "command": "/done"}
+        completed = complete_task(db, int(arg))
+        if completed is None:
+            await send_telegram_message(chat_id, f"Task #{arg} not found.")
+        else:
+            log_action(
+                db,
+                action="task.complete",
+                actor=f"telegram:{sender_id}",
+                source="telegram",
+                decision="allow",
+                status="executed",
+                reason="Marked done via /done command.",
+                payload={"task_id": completed.id},
+            )
+            await send_telegram_message(chat_id, f"Done: #{completed.id} {completed.title}")
+        return {"status": "ok", "command": "/done"}
+
+    if command == "/briefing":
+        result = await run_daily_briefing(db)
+        if result["status"] == "duplicate_skipped":
+            await send_telegram_message(chat_id, "Today's briefing was already sent.")
+        elif result["status"] == "paused":
+            await send_telegram_message(chat_id, "Kill switch is enabled; briefing paused.")
+        return {"status": "ok", "command": "/briefing"}
+
+    # --- Phase 2 quick capture (structured output via Gemini) ---
+    if not text:
+        return {"status": "ignored", "reason": "empty_text"}
+
+    try:
+        captured = await extract_quick_capture(db, text)
+    except (GeminiError, Exception) as exc:
+        logger.warning("Quick capture Gemini call failed: %s", exc)
+        await send_telegram_message(
+            chat_id,
+            "Couldn't parse that right now (Gemini unavailable). "
+            "You can still use /tasks, /today, and /done.",
+        )
+        return {"status": "ok", "command": "capture_failed"}
+
+    if captured.clarifying_question:
+        await send_telegram_message(chat_id, captured.clarifying_question)
+        return {"status": "ok", "command": "capture_clarify"}
+
+    perm = evaluate_action(
+        db,
+        action="task.create",
+        actor=f"telegram:{sender_id}",
+        source="telegram",
+        payload={"kind": captured.kind, "title": captured.title, "priority": captured.priority},
+    )
+
+    if perm.decision == PermissionDecision.DRY_RUN:
+        await send_telegram_message(
+            chat_id,
+            f"[Dry-run] Would save {captured.kind}: {captured.title}\n"
+            f"Priority: {captured.priority}"
+            + (f" | Due: {captured.due_iso}" if captured.due_iso else ""),
+        )
+        return {"status": "ok", "command": "capture_dry_run"}
+
+    if not perm.may_execute:
+        await send_telegram_message(chat_id, f"Blocked: {perm.reason}")
+        return {"status": "ok", "command": "capture_blocked"}
+
+    saved = create_task(
+        db,
+        title=captured.title,
+        kind=captured.kind,
+        priority=captured.priority,
+        due_at=_parse_iso_datetime(captured.due_iso),
+        source="telegram",
+        notes=text,
+    )
+    due_line = f"\nDue: {saved.due_at.strftime('%Y-%m-%d %H:%M UTC')}" if saved.due_at else ""
+    reply_markup = {
+        "inline_keyboard": [[{"text": "Undo", "callback_data": f"undo:{saved.id}"}]]
+    }
+    await send_telegram_message(
+        chat_id,
+        f"Saved #{saved.id} [{saved.kind}]: {saved.title}\nPriority: {saved.priority}{due_line}",
+        reply_markup=reply_markup,
+    )
+    return {"status": "ok", "command": "capture_saved"}

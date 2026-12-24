@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local DBs / runtime
+*.db
+*.sqlite
+*.sqlite3
+celerybeat-schedule*
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Next.js (Phase 7)
+dashboard/node_modules/
+dashboard/.next/
