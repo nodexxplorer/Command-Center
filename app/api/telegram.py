@@ -13,6 +13,12 @@ from app.services.briefing import run_daily_briefing
 from app.services.gemini_client import GeminiError, extract_quick_capture
 from app.services.kill_switch import get_or_create_system_state, set_kill_switch
 from app.services.permissions import PermissionDecision, evaluate_action
+from app.services.project_insights import (
+    build_weekly_report,
+    draft_changelog,
+    format_projects_summary,
+)
+from app.services.project_sync import sync_configured_repositories
 from app.services.task_service import (
     complete_task,
     create_task,
@@ -178,6 +184,10 @@ async def telegram_webhook(
             "/today — overdue & due today (no Gemini)\n"
             "/tasks — list open tasks (no Gemini)\n"
             "/done <id> — mark task done (no Gemini)\n"
+            "/projects — project progress summary\n"
+            "/sync — sync configured GitHub repos\n"
+            "/weekly — weekly report (done, stuck, next)\n"
+            "/changelog — draft changelog from merged PRs\n"
             "/briefing — run today's morning briefing now\n"
             "/status — check system & safety flags\n"
             "/pause [reason] — enable kill switch\n"
@@ -185,6 +195,32 @@ async def telegram_webhook(
             "Or send any plain message for quick capture.",
         )
         return {"status": "ok", "command": "/help"}
+
+    # --- Phase 3 Project Manager commands ---
+    if command == "/projects":
+        await send_telegram_message(chat_id, format_projects_summary(db))
+        return {"status": "ok", "command": "/projects"}
+
+    if command == "/weekly":
+        await send_telegram_message(chat_id, build_weekly_report(db))
+        return {"status": "ok", "command": "/weekly"}
+
+    if command == "/changelog":
+        await send_telegram_message(chat_id, draft_changelog(db))
+        return {"status": "ok", "command": "/changelog"}
+
+    if command == "/sync":
+        result = await sync_configured_repositories(db)
+        if result["status"] == "skipped":
+            await send_telegram_message(chat_id, f"Sync skipped: {result['reason']}")
+        else:
+            synced = len(result["synced"])
+            errs = len(result["errors"])
+            msg = f"GitHub sync finished: {synced} repo(s) synced"
+            if errs:
+                msg += f", {errs} error(s):\n" + "\n".join(f"• {e}" for e in result["errors"][:5])
+            await send_telegram_message(chat_id, msg)
+        return {"status": "ok", "command": "/sync"}
 
     # --- Phase 2 commands that work WITHOUT Gemini ---
     if command == "/tasks":

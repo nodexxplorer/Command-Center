@@ -12,7 +12,7 @@ class Task(Base, TimestampMixin):
     __tablename__ = "tasks"
     __table_args__ = (
         Index("ix_tasks_status_due_at", "status", "due_at"),
-        Index("ix_tasks_source_external_id", "source", "external_id"),
+        Index("uq_tasks_source_external_id", "source", "external_id", unique=True),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

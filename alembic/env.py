@@ -8,10 +8,13 @@ from app.db.base import Base
 from app.models import (  # noqa: F401 — ensure models are registered
     ActionLog,
     AgentRun,
+    GitHubWebhookDelivery,
     Integration,
+    Milestone,
     ModelUsage,
     OAuthCredential,
     Project,
+    ProjectRepository,
     SystemState,
     Task,
 )

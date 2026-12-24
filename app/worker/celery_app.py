@@ -31,5 +31,13 @@ celery_app.conf.update(
             "task": "app.worker.tasks.send_morning_briefing",
             "schedule": crontab(hour=7, minute=0),
         },
+        "nightly-github-sync-0200": {
+            "task": "app.worker.tasks.nightly_github_sync",
+            "schedule": crontab(hour=2, minute=0),
+        },
+        "weekly-project-report-sun-1800": {
+            "task": "app.worker.tasks.send_weekly_report",
+            "schedule": crontab(day_of_week=0, hour=18, minute=0),
+        },
     },
 )

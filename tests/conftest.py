@@ -15,6 +15,7 @@ os.environ["TELEGRAM_OWNER_ID"] = "123456789"
 os.environ["INTERNAL_API_TOKEN"] = "test-internal-token"
 os.environ["DRY_RUN_MODE"] = "true"
 os.environ["GOOGLE_TOKEN_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+os.environ["GITHUB_WEBHOOK_SECRET"] = "test-github-webhook-secret"
 
 from app.config import get_settings  # noqa: E402
 from app.db.base import Base  # noqa: E402
@@ -23,10 +24,13 @@ from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402, F401
     ActionLog,
     AgentRun,
+    GitHubWebhookDelivery,
     Integration,
+    Milestone,
     ModelUsage,
     OAuthCredential,
     Project,
+    ProjectRepository,
     SystemState,
     Task,
 )

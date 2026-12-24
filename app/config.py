@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     github_token: str = ""
     github_repos: str = ""  # comma-separated owner/repo list
 
+    # Phase 3: Project Manager (GitHub webhooks + configurable insight thresholds)
+    github_webhook_secret: str = ""
+    stale_pr_days: int = Field(default=7, ge=1, le=90)
+    quiet_project_days: int = Field(default=14, ge=1, le=180)
+
     # Phase 2: Google OAuth (read-only Calendar)
     google_client_id: str = ""
     google_client_secret: str = ""
