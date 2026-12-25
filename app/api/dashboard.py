@@ -106,12 +106,13 @@ def dashboard_login(
 
     clear_failed_logins(client_key)
     raw_token, session = create_session(db)
+    samesite_mode = "none" if settings.dashboard_cookie_secure else "lax"
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_token,
         httponly=True,
         secure=settings.dashboard_cookie_secure,
-        samesite="lax",
+        samesite=samesite_mode,
         max_age=settings.dashboard_session_hours * 3600,
         path="/",
     )
@@ -125,7 +126,13 @@ def dashboard_logout(
     cc_session: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
 ) -> dict[str, str]:
     revoke_session(db, cc_session)
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    settings = get_settings()
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=settings.dashboard_cookie_secure,
+        samesite="none" if settings.dashboard_cookie_secure else "lax",
+    )
     return {"status": "logged_out"}
 
 

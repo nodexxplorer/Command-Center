@@ -268,6 +268,84 @@ If you want to run Command Center at **\$0/month**, [render.yaml](render.yaml) i
 
 
 
+Step 1 — Generate your password hash & TOTP secret
+
+Run both commands from Command-Center/ (replace your-strong-password with a real strong password):
+
+bash
+cd /home/nodexxplorer/Desktop/point/blank/Command-Center
+.venv/bin/python -c "from app.services.dashboard_auth import hash_password; print(hash_password('your-strong-password'))"
+.venv/bin/python -c "import base64, secrets; print(base64.b32encode(secrets.token_bytes(20)).decode().rstrip('='))"
+
+Save:
+
+Output 1 → DASHBOARD_PASSWORD_HASH (starts with pbkdf2_sha256$...)
+Output 2 → DASHBOARD_TOTP_SECRET (Base32 letters/numbers like JBSWY3DPEHPK3PXP...)
+Step 2 — Add the TOTP secret to your authenticator app
+Open Google Authenticator, Authy, 1Password, or Bitwarden.
+Tap + → Enter a setup key (manual entry).
+Enter:
+Account name: Command Center
+Key: paste your DASHBOARD_TOTP_SECRET
+Type: Time-based
+Save — it will now generate a fresh 6-digit code every 30 seconds.
+Step 3 — Update your backend env vars on Render
+
+Go to Render → command-center-api → Environment and add/update:
+
+env
+DASHBOARD_PASSWORD_HASH=pbkdf2_sha256$...
+DASHBOARD_TOTP_SECRET=<YOUR_BASE32_SECRET>
+DASHBOARD_SESSION_HOURS=24
+DASHBOARD_COOKIE_SECURE=true
+CORS_ALLOWED_ORIGINS=http://localhost:3000
+
+(You'll update CORS_ALLOWED_ORIGINS to your live dashboard URL in Step 5.)
+
+Make sure your latest code is pushed to GitHub so Render runs migration 0007_phase7_dashboard_auth on Supabase (creates auth_sessions).
+
+Step 4 — Test the dashboard locally
+Edit dashboard/.env.local:
+env
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+(Never put any password, token, or API key in a NEXT_PUBLIC_* variable.)
+Start the backend locally in one terminal (with DASHBOARD_PASSWORD_HASH, DASHBOARD_TOTP_SECRET, and DASHBOARD_COOKIE_SECURE=false in .env):
+bash
+.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+Start the dashboard in another terminal:
+bash
+cd dashboard
+npm install
+npm run dev
+Open http://localhost:3000 — it should redirect to /login.
+Sign in with your password + the 6-digit code from your authenticator app.
+Step 5 — Deploy the dashboard (Vercel free tier — easiest)
+Push your repo to GitHub.
+Go to vercel.com → Add New → Project and select Command-Center.
+Set:
+Root Directory: dashboard
+Framework Preset: Next.js
+Environment Variable:
+NEXT_PUBLIC_API_BASE_URL = https://command-center.onrender.com (no trailing slash)
+Click Deploy and copy your live dashboard URL (e.g. https://command-center-xyz.vercel.app).
+
+(You can also deploy dashboard/ as a Render Web Service with Root Directory dashboard, Build Command npm install && npm run build, Start Command npm start.)
+
+Step 6 — Lock down CORS on Render
+
+Go back to Render → command-center-api → Environment and set:
+
+env
+CORS_ALLOWED_ORIGINS=https://command-center-xyz.vercel.app
+
+(Exact origin, https://, no trailing slash.)
+
+Important cookie note for cross-domain deploy (Vercel + Render): Right now dashboard.py sets samesite="lax". If your dashboard (*.vercel.app) and API (*.onrender.com) are on different domains, browsers will block the session cookie on fetch(..., credentials: "include") unless either:
+
+Both share the same parent domain (e.g. app.yourdomain.com + api.yourdomain.com), or
+You change samesite="lax" → samesite="none" in dashboard.py (with secure=True, which is already enabled on Render).
+
+Tell me if you deploy on separate .vercel.app + .onrender.com domains and I'll flip that setting cleanly!
 
 
 
